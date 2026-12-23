@@ -29,8 +29,9 @@ Choose a provider guide for its credential setup, access requirements, and a saf
 - [Pipedrive](/integrations/pipedrive/) — connect with a personal API token, or configure OAuth.
 - [Intercom](/integrations/intercom/) — use a private app token for your own workspace, or configure
   OAuth when each customer connects their own workspace.
+- [Salesforce](/integrations/salesforce/) — connect using OAuth to synchronize identified contacts with Salesforce.
 
-The basic delivery path is the same for all three:
+
 
 ```mermaid
 flowchart LR
