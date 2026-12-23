@@ -476,6 +476,103 @@ describe('BotInstall', () => {
       expect(screen.getByText(/data-key="pk_live_new"/)).toBeInTheDocument();
     });
   });
+
+  it('defaults to browser language detection and copies the snippet without data-locale', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    mockApi(botRoutes());
+    renderWithQuery(asRole(ADMIN, <BotInstall workspaceId={WS} botId={BOT_ID} />));
+
+    const localeSelect = await screen.findByLabelText(strings.bots.widgetLocale);
+    expect(localeSelect).toHaveValue('');
+
+    const expected = buildEmbedSnippet(window.location.origin, BOT.publicKey);
+    const snippetEl = screen.getByText(/data-key="pk_live_abc"/);
+    expect(snippetEl.textContent).toBe(expected);
+    expect(snippetEl.textContent).not.toContain('data-locale');
+
+    await userEvent.click(screen.getByRole('button', { name: strings.bots.copy }));
+    expect(await screen.findByRole('status')).toHaveTextContent(strings.bots.copied);
+    expect(writeText).toHaveBeenCalledWith(expected);
+  });
+
+  it('explains when clipboard access is unavailable and keeps the snippet visible', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    mockApi(botRoutes());
+    renderWithQuery(asRole(ADMIN, <BotInstall workspaceId={WS} botId={BOT_ID} />));
+
+    await screen.findByLabelText(strings.bots.widgetLocale);
+    const expected = buildEmbedSnippet(window.location.origin, BOT.publicKey);
+    const snippet = screen.getByText(/data-key="pk_live_abc"/);
+
+    await userEvent.click(screen.getByRole('button', { name: strings.bots.copy }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(strings.bots.copyFailed);
+    expect(snippet.textContent).toBe(expected);
+    expect(screen.queryByText(strings.bots.copied)).not.toBeInTheDocument();
+  });
+
+  it('announces a rejected clipboard write and clears the failure after retry', async () => {
+    const writeText = vi
+      .fn<Clipboard['writeText']>()
+      .mockRejectedValueOnce(new Error('permission denied'))
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    mockApi(botRoutes());
+    renderWithQuery(asRole(ADMIN, <BotInstall workspaceId={WS} botId={BOT_ID} />));
+
+    await screen.findByLabelText(strings.bots.widgetLocale);
+    const expected = buildEmbedSnippet(window.location.origin, BOT.publicKey);
+    const snippet = screen.getByText(/data-key="pk_live_abc"/);
+    const copy = screen.getByRole('button', { name: strings.bots.copy });
+
+    await userEvent.click(copy);
+    expect(await screen.findByRole('status')).toHaveTextContent(strings.bots.copyFailed);
+    expect(writeText).toHaveBeenCalledWith(expected);
+    expect(snippet.textContent).toBe(expected);
+
+    await userEvent.click(copy);
+    expect(await screen.findByRole('status')).toHaveTextContent(strings.bots.copied);
+    expect(screen.queryByText(strings.bots.copyFailed)).not.toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it('updates both the displayed snippet and copied text when an explicit locale is selected', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    mockApi(botRoutes());
+    renderWithQuery(asRole(ADMIN, <BotInstall workspaceId={WS} botId={BOT_ID} />));
+
+    const localeSelect = await screen.findByLabelText(strings.bots.widgetLocale);
+    await userEvent.click(screen.getByRole('button', { name: strings.bots.copy }));
+    expect(await screen.findByText(strings.bots.copied)).toBeInTheDocument();
+
+    await userEvent.selectOptions(localeSelect, 'de');
+    expect(screen.queryByText(strings.bots.copied)).not.toBeInTheDocument();
+
+    const expectedDe = buildEmbedSnippet(window.location.origin, BOT.publicKey, { locale: 'de' });
+    const snippetEl = screen.getByText(/data-key="pk_live_abc"/);
+    expect(snippetEl.textContent).toBe(expectedDe);
+    expect(snippetEl.textContent).toContain('data-locale="de"');
+
+    await userEvent.click(screen.getByRole('button', { name: strings.bots.copy }));
+    expect(await screen.findByText(strings.bots.copied)).toBeInTheDocument();
+    expect(writeText).toHaveBeenLastCalledWith(expectedDe);
+
+    await userEvent.selectOptions(localeSelect, '');
+    const expectedAuto = buildEmbedSnippet(window.location.origin, BOT.publicKey);
+    expect(snippetEl.textContent).toBe(expectedAuto);
+    expect(snippetEl.textContent).not.toContain('data-locale');
+  });
 });
 
 describe('BotInstructions', () => {
@@ -600,6 +697,67 @@ describe('BotsList', () => {
     renderWithQuery(asRole(ADMIN, <BotsList workspaceId={WS} />));
 
     expect(await screen.findByText(strings.app.genericError)).toBeInTheDocument();
+  });
+
+  const listRoute = `GET /api/v1/workspaces/${WS}/bots`;
+  const named = (id: string, name: string): BotDto => ({ ...BOT, id, name });
+  const botNames = (): string[] =>
+    screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
+
+  it('filters the loaded bots by name, ignoring case and spaces, in their order', async () => {
+    const calls = mockApi({
+      [listRoute]: [
+        200,
+        [named('b1', 'Sales Desk'), named('b2', 'Support'), named('b3', 'Billing desk')],
+      ],
+    });
+    renderWithQuery(asRole(ADMIN, <BotsList workspaceId={WS} />));
+
+    const search = await screen.findByLabelText(strings.bots.search);
+    expect(botNames()).toEqual(['Sales Desk', 'Support', 'Billing desk']);
+
+    await userEvent.type(search, '  DESK ');
+    expect(botNames()).toEqual(['Sales Desk', 'Billing desk']);
+    expect(screen.getByRole('link', { name: strings.bots.newBot })).toBeInTheDocument();
+
+    await userEvent.clear(search);
+    await userEvent.type(search, '   ');
+    expect(botNames()).toEqual(['Sales Desk', 'Support', 'Billing desk']);
+    expect(calls.filter((call) => call.url.includes('/bots'))).toHaveLength(1);
+  });
+
+  it('says when nothing matches and restores focus when clearing the search', async () => {
+    const calls = mockApi({
+      [listRoute]: [200, [named('b1', 'Support'), named('b2', 'Sales')]],
+    });
+    renderWithQuery(asRole(ADMIN, <BotsList workspaceId={WS} />));
+
+    const search = await screen.findByLabelText(strings.bots.search);
+    await userEvent.type(search, 'billing');
+    expect(screen.getByRole('status')).toHaveTextContent(strings.bots.noSearchMatches);
+    expect(screen.queryByText(strings.bots.empty)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: strings.bots.clearSearch }));
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    expect(botNames()).toEqual(['Support', 'Sales']);
+
+    await userEvent.type(search, 'missing');
+    const clearButton = screen.getByRole('button', { name: strings.bots.clearSearch });
+    clearButton.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    expect(botNames()).toEqual(['Support', 'Sales']);
+    expect(calls.filter((call) => call.url.includes('/bots'))).toHaveLength(1);
+  });
+
+  it('keeps the empty-workspace onboarding without a search field', async () => {
+    mockApi({ [listRoute]: [200, []] });
+    renderWithQuery(asRole(ADMIN, <BotsList workspaceId={WS} />));
+
+    expect(await screen.findByText(strings.bots.empty)).toBeInTheDocument();
+    expect(screen.queryByLabelText(strings.bots.search)).not.toBeInTheDocument();
   });
 });
 

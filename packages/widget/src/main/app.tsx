@@ -160,6 +160,8 @@ export function mountApp(shadowRoot: ShadowRoot, options: MountOptions): Promise
           emit('message');
         } else if (event.type === 'status') {
           dispatch({ type: 'statusChanged', status: event.status });
+        } else if (event.type === 'agent.typing') {
+          dispatch({ type: 'agentTyping', active: event.active, expiresAt: event.expiresAt });
         } else if (event.type === 'uploads.updated') {
           dispatch({ type: 'uploadsUpdated' });
         } else {
@@ -233,16 +235,14 @@ export function mountApp(shadowRoot: ShadowRoot, options: MountOptions): Promise
         .catch(() => undefined);
     };
 
-    const rateConversation = (score: number, comment?: string): void => {
+    const rateConversation = async (score: number, comment?: string): Promise<void> => {
       const created = client.current;
       const conversationId = latestState.conversationId;
-      if (created === null || conversationId === null) return;
-      void created
-        .rateConversation(conversationId, score, comment)
-        .then(() => {
-          dispatch({ type: 'ratingSubmitted' });
-        })
-        .catch(() => undefined);
+      if (created === null || conversationId === null) {
+        throw new Error('Conversation is not ready for a rating.');
+      }
+      await created.rateConversation(conversationId, score, comment);
+      dispatch({ type: 'ratingSubmitted' });
     };
 
     const uploadFile = useCallback(

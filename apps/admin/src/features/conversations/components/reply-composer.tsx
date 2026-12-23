@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { FormAlert } from '@/components/form-alert';
 import { NativeSelect } from '@/components/native-select';
@@ -7,10 +7,16 @@ import { Button } from '@/components/ui/button';
 import { useSavedReplies } from '@/features/saved-replies/api';
 import { errorMessage } from '@/lib/error-message';
 import { strings } from '@/strings';
+import { AGENT_MESSAGE_MAX_LENGTH, agentMessageRequestSchema } from '@app/shared';
 import type { ConversationStatus } from '@app/shared';
 import type { SuggestedReplyArtifact } from '@app/shared';
 
-import { useSendAgentMessage, useSuggestReply, useUploadAgentFile } from '../api';
+import {
+  useSendAgentMessage,
+  useSetAgentTyping,
+  useSuggestReply,
+  useUploadAgentFile,
+} from '../api';
 
 export function ReplyComposer({
   workspaceId,
@@ -30,19 +36,77 @@ export function ReplyComposer({
   existingSuggestion: SuggestedReplyArtifact | null;
 }) {
   const [content, setContent] = useState('');
+  const trimmedLength = content.trim().length;
+  const tooLong = trimmedLength > AGENT_MESSAGE_MAX_LENGTH;
+  const replyLengthText = strings.conversations.detail.replyLength(
+    trimmedLength,
+    AGENT_MESSAGE_MAX_LENGTH,
+  );
+  let tooLongMessage: string | null = null;
+  if (tooLong) {
+    tooLongMessage = strings.conversations.detail.replyTooLong(
+      trimmedLength,
+      AGENT_MESSAGE_MAX_LENGTH,
+    );
+  }
   const send = useSendAgentMessage(workspaceId, conversationId);
+  const typing = useSetAgentTyping(workspaceId, conversationId);
   const upload = useUploadAgentFile(workspaceId, conversationId);
   const savedReplies = useSavedReplies(workspaceId);
   const suggestion = useSuggestReply(workspaceId, conversationId);
   const [savedReplyId, setSavedReplyId] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
+  const typingActive = useRef(false);
+  const lastTypingSentAt = useRef(0);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendTyping = useRef(typing.mutate);
   const suggested = suggestion.data ?? existingSuggestion;
   const stale = suggested !== null && suggested.sourceThroughMessageId !== latestMessageId;
 
+  const stopTyping = (): void => {
+    if (typingTimer.current !== null) {
+      clearTimeout(typingTimer.current);
+      typingTimer.current = null;
+    }
+    if (!typingActive.current) return;
+    typingActive.current = false;
+    lastTypingSentAt.current = 0;
+    sendTyping.current(false);
+  };
+
+  const noteTyping = (value: string): void => {
+    if (value.trim() === '') {
+      stopTyping();
+      return;
+    }
+    const now = Date.now();
+    if (!typingActive.current || now - lastTypingSentAt.current >= 4_000) {
+      typingActive.current = true;
+      lastTypingSentAt.current = now;
+      sendTyping.current(true);
+    }
+    if (typingTimer.current !== null) clearTimeout(typingTimer.current);
+    typingTimer.current = setTimeout(stopTyping, 2_500);
+  };
+
+  useEffect(() => {
+    sendTyping.current = typing.mutate;
+  }, [typing.mutate]);
+
+  useEffect(
+    () => () => {
+      if (typingTimer.current !== null) clearTimeout(typingTimer.current);
+      if (typingActive.current) sendTyping.current(false);
+    },
+    [],
+  );
+
   const submit = (): void => {
-    const body = content.trim();
-    if (body === '' || send.isPending) return;
-    send.mutate(body, {
+    if (send.isPending) return;
+    const result = agentMessageRequestSchema.safeParse({ content });
+    if (!result.success) return;
+    stopTyping();
+    send.mutate(result.data.content, {
       onSuccess: () => {
         setContent('');
         input.current?.focus();
@@ -76,8 +140,11 @@ export function ReplyComposer({
         placeholder={strings.conversations.detail.composerPlaceholder}
         className="min-h-32 w-full resize-y rounded-lg border border-input bg-card px-4 py-3 text-sm leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         onChange={(event) => {
-          setContent(event.target.value);
+          const value = event.target.value;
+          setContent(value);
+          noteTyping(value);
         }}
+        onBlur={stopTyping}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -85,6 +152,7 @@ export function ReplyComposer({
           }
         }}
       />
+      <p className="text-xs text-muted-foreground">{replyLengthText}</p>
       <div className="composer-toolbar flex flex-wrap items-center gap-2">
         <label className="text-sm">
           Attach file
@@ -151,10 +219,11 @@ export function ReplyComposer({
         >
           {strings.conversations.detail.insertSavedReply}
         </Button>
-        <Button type="submit" disabled={send.isPending || content.trim() === ''}>
+        <Button type="submit" disabled={send.isPending || trimmedLength === 0 || tooLong}>
           {strings.conversations.detail.send}
         </Button>
         <FormAlert message={errorMessage(send.error)} />
+        <FormAlert message={tooLongMessage} />
       </div>
       {suggestion.error ? <FormAlert message={errorMessage(suggestion.error)} /> : null}
       {suggested?.state === 'running' ? (

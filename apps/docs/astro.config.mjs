@@ -40,6 +40,10 @@ export default defineConfig({
                 { label: 'HubSpot', link: '/integrations/hubspot/' },
                 { label: 'Pipedrive', link: '/integrations/pipedrive/' },
                 { label: 'Intercom', link: '/integrations/intercom/' },
+                { label: 'Zoho CRM', link: '/integrations/zoho/' },
+                { label: 'Zendesk', link: '/integrations/zendesk/' },
+                { label: 'Microsoft Dynamics 365', link: '/integrations/dynamics-365/' },
+                { label: 'Freshdesk', link: '/integrations/freshdesk/' },
               ],
             },
             { label: 'Agent productivity', link: '/agent-productivity/' },
@@ -72,6 +76,7 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { label: 'Configuration', link: '/configuration/' },
+            { label: 'Product status and roadmap', link: '/product-status/' },
             { label: 'Tools and MCP', link: '/tool-calling/' },
             {
               label: 'Providers',
@@ -89,8 +94,13 @@ export default defineConfig({
               ],
             },
             { label: 'Architecture', link: '/architecture/' },
+            { label: 'Architecture decisions', link: '/architecture-decisions/' },
             { label: 'Licensing', link: '/licensing/' },
           ],
+        },
+        {
+          label: 'Community',
+          items: [{ label: 'Get involved', link: '/contributing/' }],
         },
       ],
     }),

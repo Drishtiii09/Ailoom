@@ -2,7 +2,7 @@
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 
-import { FormAlert } from '@/components/form-alert';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { hasRole, useWorkspaceRole } from '@/components/role-gate';
 import { Button } from '@/components/ui/button';
 import { errorMessage } from '@/lib/error-message';
@@ -27,8 +27,21 @@ export function ContactSidebar({
   onErased: () => void;
 }) {
   const [revealed, setRevealed] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'success' | 'failure' | null>(null);
   const canErase = hasRole(useWorkspaceRole(), 'admin');
   const erase = useDeleteContactData(workspaceId, contact.id);
+
+  const copyContactValue = async (value: string): Promise<void> => {
+    setCopyStatus(null);
+    try {
+      const clipboard = (navigator as unknown as { clipboard?: Clipboard }).clipboard;
+      if (clipboard === undefined) throw new Error('Clipboard unavailable');
+      await clipboard.writeText(value);
+      setCopyStatus('success');
+    } catch {
+      setCopyStatus('failure');
+    }
+  };
 
   return (
     <aside
@@ -45,7 +58,7 @@ export function ContactSidebar({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void navigator.clipboard.writeText(contact.email ?? '')}
+                onClick={() => void copyContactValue(contact.email ?? '')}
               >
                 {strings.conversations.copy}
               </Button>
@@ -60,7 +73,7 @@ export function ContactSidebar({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void navigator.clipboard.writeText(contact.externalId ?? '')}
+                onClick={() => void copyContactValue(contact.externalId ?? '')}
               >
                 {strings.conversations.copy}
               </Button>
@@ -97,6 +110,15 @@ export function ContactSidebar({
           <dd>{new Date(contact.lastSeenAt).toLocaleString()}</dd>
         </div>
       </dl>
+      {copyStatus === 'success' ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {strings.conversations.copySuccess}
+        </p>
+      ) : copyStatus === 'failure' ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {strings.conversations.copyFailed}
+        </p>
+      ) : null}
 
       <section className="space-y-3 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2">
@@ -168,23 +190,32 @@ export function ContactSidebar({
           <p className="text-xs text-muted-foreground">
             {strings.conversations.detail.eraseContactHint}
           </p>
-          <Button
-            variant="destructive"
-            disabled={erase.isPending}
-            onClick={() => {
-              if (!window.confirm(strings.conversations.detail.confirmEraseContact)) return;
-              erase.mutate(undefined, { onSuccess: onErased });
+          <ConfirmDialog
+            trigger={
+              <Button variant="destructive">{strings.conversations.detail.eraseContact}</Button>
+            }
+            title={strings.conversations.detail.eraseContact}
+            description={strings.conversations.detail.confirmEraseContact}
+            confirmLabel={
+              erase.isPending
+                ? strings.conversations.detail.erasingContact
+                : strings.conversations.detail.eraseContact
+            }
+            error={
+              erase.error === null
+                ? null
+                : (errorMessage(erase.error) ?? strings.conversations.detail.eraseFailed)
+            }
+            pending={erase.isPending}
+            onConfirm={(close) => {
+              erase.mutate(undefined, {
+                onSuccess: () => {
+                  close();
+                  onErased();
+                },
+              });
             }}
-          >
-            {erase.isPending
-              ? strings.conversations.detail.erasingContact
-              : strings.conversations.detail.eraseContact}
-          </Button>
-          {erase.error === null ? null : (
-            <FormAlert
-              message={errorMessage(erase.error) ?? strings.conversations.detail.eraseFailed}
-            />
-          )}
+          />
         </section>
       ) : null}
 

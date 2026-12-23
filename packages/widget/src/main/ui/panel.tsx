@@ -29,7 +29,7 @@ export interface PanelProps {
   onRate: (messageId: string, rating: 1 | -1) => void;
   onHandoff: () => void;
   onHandoffSubmit: (email?: string, followup?: boolean) => void;
-  onConversationRate: (score: number, comment?: string) => void;
+  onConversationRate: (score: number, comment?: string) => void | Promise<void>;
   onRatingDismiss: () => void;
   onRetry: () => void;
 }
@@ -47,6 +47,21 @@ export function Panel(props: PanelProps) {
   const panel = useRef<HTMLDivElement>(null);
   const [dismissedOffer, setDismissedOffer] = useState<string | null>(null);
   const [interactionSubmitted, setInteractionSubmitted] = useState(false);
+  const [typingClock, setTypingClock] = useState(() => Date.now());
+
+  useEffect(() => {
+    const until = state.agentTypingUntil;
+    if (until === null) return;
+    const timer = window.setTimeout(
+      () => {
+        setTypingClock(Date.now());
+      },
+      Math.max(0, until - Date.now()),
+    );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [state.agentTypingUntil]);
 
   const setPanel = (node: HTMLDivElement | null): void => {
     panel.current = node;
@@ -68,6 +83,7 @@ export function Panel(props: PanelProps) {
       (message) =>
         message.role === 'ai' && message.status === 'streaming' && message.content !== '',
     );
+  const agentTyping = state.agentTypingUntil !== null && state.agentTypingUntil > typingClock;
 
   const handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
@@ -98,10 +114,11 @@ export function Panel(props: PanelProps) {
     !state.emailPrompt &&
     dismissedOffer !== offer.messageId &&
     state.phase !== 'unavailable';
+  // Keep the prompt after a successful submit so its thank-you status can be read; the
+  // visitor dismisses it. Hiding it on submit left the rating with no confirmation.
   const showRating =
     state.status === 'closed' &&
     config.csatEnabled &&
-    !state.ratingSubmitted &&
     !state.ratingDismissed &&
     state.phase !== 'unavailable';
 
@@ -137,7 +154,11 @@ export function Panel(props: PanelProps) {
               Your details were added to the conversation.
             </p>
           ) : null}
-          {typing && <Typing checkingTool={state.checkingTool} />}
+          {agentTyping ? (
+            <Typing agent />
+          ) : typing ? (
+            <Typing checkingTool={state.checkingTool} />
+          ) : null}
           {showOffer && (
             <HandoffOffer
               onYes={props.onHandoff}

@@ -8,6 +8,7 @@ import { initialState, type WidgetState } from '../state';
 import { STYLES } from '../styles.css';
 import { EmailCapture } from './email-capture';
 import { Feedback } from './feedback';
+import { Header } from './header';
 import { Panel } from './panel';
 
 const CONFIG: WidgetConfig = {
@@ -131,6 +132,12 @@ describe('Panel', () => {
     expect(container.querySelector('[aria-live="polite"]')).not.toBeNull();
   });
 
+  it('shows when a human agent is typing', () => {
+    drawPanel(readyState({ agentTypingUntil: Date.now() + 30_000 }));
+
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('agent is typing');
+  });
+
   it('gives thumbs aria-pressed state', () => {
     render(<Feedback message={{ ...MESSAGE, feedback: 1 }} onRate={vi.fn()} />, container);
 
@@ -182,6 +189,63 @@ describe('Panel', () => {
         button.getAttribute('aria-label')?.includes('Remove attachment: setup-guide.pdf'),
       ),
     ).toBe(false);
+  });
+
+  it('shows a failed attachment download and clears it when a retry succeeds', async () => {
+    const createObjectURL = vi.fn(() => 'blob:attachment');
+    const revokeObjectURL = vi.fn();
+    const originalCreate: unknown = Reflect.get(URL, 'createObjectURL');
+    const originalRevoke: unknown = Reflect.get(URL, 'revokeObjectURL');
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    try {
+      const handlers = drawPanel(readyState({ conversationId: 'conversation-1' }), CONFIG, [
+        {
+          id: '0193a111-2222-7333-8444-555555555578',
+          filename: 'setup-guide.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          downloadUrl: '/api/widget/upload',
+          uploadedBy: 'agent',
+        },
+      ]);
+      handlers.onDownloadUpload
+        .mockRejectedValueOnce(new Error('network'))
+        .mockResolvedValueOnce(new Blob(['file']));
+      await settle();
+      const download = () =>
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Download',
+        );
+
+      download()?.click();
+      await settle();
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        'The attachment could not be downloaded. Try again.',
+      );
+      expect(container.textContent).toContain('setup-guide.pdf');
+      expect(download()).toBeDefined();
+      expect(createObjectURL).not.toHaveBeenCalled();
+
+      download()?.click();
+      await settle();
+      expect(handlers.onDownloadUpload).toHaveBeenCalledTimes(2);
+      expect(handlers.onDownloadUpload).toHaveBeenLastCalledWith(
+        'conversation-1',
+        '0193a111-2222-7333-8444-555555555578',
+      );
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(createObjectURL).toHaveBeenCalledOnce();
+      expect(anchorClick).toHaveBeenCalledOnce();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:attachment');
+    } finally {
+      anchorClick.mockRestore();
+      Reflect.set(URL, 'createObjectURL', originalCreate);
+      Reflect.set(URL, 'revokeObjectURL', originalRevoke);
+    }
   });
 
   it('requires upload consent and lets the visitor review OCR text before sending it', async () => {
@@ -303,5 +367,82 @@ describe('EmailCapture', () => {
     );
     skip?.click();
     expect(onSubmit).toHaveBeenLastCalledWith();
+  });
+});
+
+describe('Header avatar', () => {
+  function drawHeader(avatarUrl: string | null) {
+    render(
+      <Header config={{ ...CONFIG, avatarUrl }} onClose={vi.fn()} onHandoff={vi.fn()} />,
+      container,
+    );
+    return container.querySelector<HTMLElement>('.ailoom-avatar');
+  }
+
+  it('shows the initial when there is no avatar URL', () => {
+    const avatar = drawHeader(null);
+    expect(avatar?.querySelector('img')).toBeNull();
+    expect(avatar?.textContent).toBe('A');
+  });
+
+  it('falls back to the initial when the image fails, without retrying it', async () => {
+    const avatar = drawHeader('https://cdn.example/missing.png');
+    const img = avatar?.querySelector('img');
+    expect(img?.getAttribute('src')).toBe('https://cdn.example/missing.png');
+    img?.dispatchEvent(new Event('error'));
+    await settle();
+    expect(avatar?.querySelector('img')).toBeNull();
+    expect(avatar?.textContent).toBe('A');
+
+    // Re-rendering with the same URL keeps the fallback.
+    drawHeader('https://cdn.example/missing.png');
+    await settle();
+    expect(container.querySelector('.ailoom-avatar img')).toBeNull();
+  });
+
+  it('tries a new URL after a failure, and shows the initial again for null', async () => {
+    drawHeader('https://cdn.example/missing.png');
+    container.querySelector('.ailoom-avatar img')?.dispatchEvent(new Event('error'));
+    await settle();
+
+    drawHeader('https://cdn.example/new.png');
+    await settle();
+    expect(container.querySelector('.ailoom-avatar img')?.getAttribute('src')).toBe(
+      'https://cdn.example/new.png',
+    );
+
+    drawHeader(null);
+    await settle();
+    expect(container.querySelector('.ailoom-avatar img')).toBeNull();
+    expect(container.querySelector('.ailoom-avatar')?.textContent).toBe('A');
+  });
+
+  it('tries a previously failed URL again after the configured URL changes', async () => {
+    const failed = 'https://cdn.example/temporarily-down.png';
+    for (const between of ['https://cdn.example/other.png', null]) {
+      drawHeader(failed);
+      await settle();
+      container.querySelector('.ailoom-avatar img')?.dispatchEvent(new Event('error'));
+      await settle();
+      expect(container.querySelector('.ailoom-avatar img')).toBeNull();
+
+      drawHeader(between);
+      await settle();
+      drawHeader(failed);
+      await settle();
+      expect(container.querySelector('.ailoom-avatar img')?.getAttribute('src')).toBe(failed);
+
+      render(null, container);
+    }
+  });
+
+  it('keeps the avatar decorative and the name and actions available', async () => {
+    const avatar = drawHeader('https://cdn.example/missing.png');
+    avatar?.querySelector('img')?.dispatchEvent(new Event('error'));
+    await settle();
+    expect(avatar?.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('h2')?.textContent).toBe('Acme Help');
+    expect(container.querySelector('.ailoom-close')?.getAttribute('aria-label')).toBeTruthy();
+    expect(container.querySelector('.ailoom-human')).not.toBeNull();
   });
 });

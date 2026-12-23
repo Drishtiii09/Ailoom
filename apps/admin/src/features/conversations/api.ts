@@ -40,6 +40,7 @@ export interface InboxFilters {
   assignedTo?: string | undefined;
   priority?: string | undefined;
   tag?: string | undefined;
+  hasAttachments?: 'true' | 'false' | undefined;
   q?: string | undefined;
   cursor?: string | undefined;
   limit?: number | undefined;
@@ -315,6 +316,17 @@ export function useSendAgentMessage(workspaceId: string, conversationId: string)
         schema: adminMessageSchema,
       }),
     onSuccess: invalidate,
+  });
+}
+
+export function useSetAgentTyping(workspaceId: string, conversationId: string) {
+  return useMutation({
+    mutationFn: (active: boolean) =>
+      api(path(workspaceId, conversationId, 'typing'), {
+        method: 'POST',
+        body: { active },
+        schema: z.object({ active: z.boolean(), expiresAt: z.string().nullable() }),
+      }),
   });
 }
 

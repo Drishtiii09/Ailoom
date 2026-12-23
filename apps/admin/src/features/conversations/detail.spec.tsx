@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,8 +15,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 import { strings } from '@/strings';
-import { mockApi } from '@/test/fetch';
+import { apiError, mockApi } from '@/test/fetch';
 import { renderWithQuery } from '@/test/render';
+import { AGENT_MESSAGE_MAX_LENGTH } from '@app/shared';
 import type { AdminMessage, ConversationDetail as Detail, TraceDetail } from '@app/shared';
 
 import { ConversationDetail } from './components/conversation-detail';
@@ -384,6 +385,159 @@ describe('ConversationDetail', () => {
     );
   });
 
+  it('preserves the internal-note draft and sends the edit-start expectedVersion on stale_note conflict', async () => {
+    const authorId = '0193a111-2222-7333-8444-555555555569';
+    const noteId = '0193a111-2222-7333-8444-555555555570';
+    const conversationId = '0193a111-2222-7333-8444-555555555568';
+    const noteV1 = {
+      id: noteId,
+      conversationId,
+      author: { id: authorId, name: 'Ada Agent' },
+      body: 'Original internal note.',
+      version: 1,
+      createdAt: '2026-11-18T10:00:00Z',
+      updatedAt: '2026-11-18T10:00:00Z',
+      deletedAt: null,
+      deletedBy: null,
+    };
+    const noteV2 = {
+      ...noteV1,
+      body: 'Edited by another teammate.',
+      version: 2,
+      updatedAt: '2026-11-18T10:05:00Z',
+    };
+
+    let currentNote = noteV1;
+    let noteFetchCount = 0;
+
+    const calls = mockApi({
+      ...routes(),
+      [`GET /api/v1/auth/me`]: [200, { ...ME, id: authorId }],
+      [`GET /api/v1/workspaces/${WS}/conversations/${CID}/internal-notes`]: () => {
+        noteFetchCount += 1;
+        return [200, [currentNote]];
+      },
+      [`PATCH /api/v1/workspaces/${WS}/conversations/${CID}/internal-notes/${noteId}`]: [
+        409,
+        apiError('stale_note'),
+      ],
+    });
+
+    const { queryClient } = renderWithQuery(
+      <ConversationDetail workspaceId={WS} conversationId={CID} />,
+    );
+
+    expect(await screen.findByText('Original internal note.')).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.editNote }),
+    );
+
+    const editBox = screen.getByLabelText(strings.conversations.detail.editNote);
+    await userEvent.clear(editBox);
+    await userEvent.type(editBox, 'My unsaved edit draft');
+
+    // Simulate another agent updating the note mid-edit while our edit session holds version 1.
+    currentNote = noteV2;
+    await queryClient.invalidateQueries({
+      queryKey: ['workspaces', WS, 'internal-notes', CID],
+    });
+    await waitFor(() => {
+      expect(noteFetchCount).toBeGreaterThanOrEqual(2);
+    });
+
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.saveNote }),
+    );
+
+    const notesSection = screen
+      .getByRole('heading', { name: strings.conversations.detail.internalNotes })
+      .closest('section');
+    if (notesSection === null) throw new Error('expected internal notes section');
+    const notesScope = within(notesSection);
+    expect(await notesScope.findByRole('alert')).toHaveTextContent(strings.app.genericError);
+    expect(screen.getByLabelText(strings.conversations.detail.editNote)).toHaveValue(
+      'My unsaved edit draft',
+    );
+
+    const patchCalls = calls.filter(
+      (call) => call.method === 'PATCH' && call.url.endsWith(`/internal-notes/${noteId}`),
+    );
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]?.body).toEqual({
+      body: 'My unsaved edit draft',
+      expectedVersion: 1,
+    });
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(
+      false,
+    );
+  });
+
+  it('exits edit mode and shows the refetched note after a successful edit', async () => {
+    const authorId = '0193a111-2222-7333-8444-555555555569';
+    const noteId = '0193a111-2222-7333-8444-555555555571';
+    const conversationId = '0193a111-2222-7333-8444-555555555568';
+    const noteV1 = {
+      id: noteId,
+      conversationId,
+      author: { id: authorId, name: 'Ada Agent' },
+      body: 'Initial internal note.',
+      version: 1,
+      createdAt: '2026-11-18T10:00:00Z',
+      updatedAt: '2026-11-18T10:00:00Z',
+      deletedAt: null,
+      deletedBy: null,
+    };
+    const noteV2 = {
+      ...noteV1,
+      body: 'Verified refund eligibility.',
+      version: 2,
+      updatedAt: '2026-11-18T10:05:00Z',
+    };
+
+    let currentNote = noteV1;
+    const calls = mockApi({
+      ...routes(),
+      [`GET /api/v1/auth/me`]: [200, { ...ME, id: authorId }],
+      [`GET /api/v1/workspaces/${WS}/conversations/${CID}/internal-notes`]: () => [
+        200,
+        [currentNote],
+      ],
+      [`PATCH /api/v1/workspaces/${WS}/conversations/${CID}/internal-notes/${noteId}`]: () => {
+        currentNote = noteV2;
+        return [200, noteV2];
+      },
+    });
+
+    renderWithQuery(<ConversationDetail workspaceId={WS} conversationId={CID} />);
+
+    expect(await screen.findByText('Initial internal note.')).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.editNote }),
+    );
+
+    const editBox = screen.getByLabelText(strings.conversations.detail.editNote);
+    await userEvent.clear(editBox);
+    await userEvent.type(editBox, 'Verified refund eligibility.');
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.saveNote }),
+    );
+
+    expect(await screen.findByText('Verified refund eligibility.')).toBeInTheDocument();
+    expect(screen.queryByLabelText(strings.conversations.detail.editNote)).not.toBeInTheDocument();
+
+    const patchCalls = calls.filter(
+      (call) => call.method === 'PATCH' && call.url.endsWith(`/internal-notes/${noteId}`),
+    );
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]?.body).toEqual({
+      body: 'Verified refund eligibility.',
+      expectedVersion: 1,
+    });
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(
+      false,
+    );
+  });
+
   it('blocks inserting a suggestion when newer messages make it stale', async () => {
     const artifact = {
       id: '0193a111-2222-7333-8444-555555555562',
@@ -500,5 +654,208 @@ describe('ConversationDetail', () => {
     expect(
       await screen.findByText(strings.conversations.detail.alreadyAssigned('Grace')),
     ).toBeInTheDocument();
+  });
+});
+
+describe('ConversationDetail reply length limit', () => {
+  it('sends a reply of exactly 4,000 characters and blocks one over the limit', async () => {
+    const calls = mockApi(routes());
+    renderWithQuery(<ConversationDetail workspaceId={WS} conversationId={CID} />);
+    const composer = await screen.findByLabelText(strings.conversations.detail.composer);
+    const atLimit = 'a'.repeat(AGENT_MESSAGE_MAX_LENGTH);
+    fireEvent.change(composer, { target: { value: atLimit } });
+    expect(
+      screen.getByText(
+        strings.conversations.detail.replyLength(
+          AGENT_MESSAGE_MAX_LENGTH,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: strings.conversations.detail.send }));
+    await waitFor(() => {
+      expect(composer).toHaveValue('');
+    });
+    expect(
+      calls.find(
+        (call) =>
+          call.method === 'POST' &&
+          call.url === `/api/v1/workspaces/${WS}/conversations/${CID}/messages`,
+      )?.body,
+    ).toEqual({ content: atLimit });
+    const overLimit = 'a'.repeat(AGENT_MESSAGE_MAX_LENGTH + 1);
+    fireEvent.change(composer, { target: { value: overLimit } });
+    expect(
+      screen.getByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: strings.conversations.detail.send })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: strings.conversations.detail.send }));
+    expect(composer).toHaveValue(overLimit);
+    expect(
+      calls.filter((call) => call.method === 'POST' && call.url.endsWith('/messages')),
+    ).toHaveLength(1);
+  });
+
+  it('blocks an over-limit Ctrl+Enter send and sends a valid reply', async () => {
+    const calls = mockApi(routes());
+    renderWithQuery(<ConversationDetail workspaceId={WS} conversationId={CID} />);
+    const composer = await screen.findByLabelText(strings.conversations.detail.composer);
+    const overLimit = 'a'.repeat(AGENT_MESSAGE_MAX_LENGTH + 1);
+    fireEvent.change(composer, { target: { value: overLimit } });
+    fireEvent.keyDown(composer, { key: 'Enter', ctrlKey: true });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(
+      false,
+    );
+    expect(composer).toHaveValue(overLimit);
+    expect(
+      screen.getByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).toBeInTheDocument();
+    fireEvent.change(composer, { target: { value: 'Hello!' } });
+    fireEvent.keyDown(composer, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => {
+      expect(composer).toHaveValue('');
+    });
+    expect(
+      calls.find(
+        (call) =>
+          call.method === 'POST' &&
+          call.url === `/api/v1/workspaces/${WS}/conversations/${CID}/messages`,
+      )?.body,
+    ).toEqual({ content: 'Hello!' });
+  });
+
+  it('shows an error for an oversized saved reply without sending it', async () => {
+    const overLimit = 'a'.repeat(AGENT_MESSAGE_MAX_LENGTH + 1);
+    const calls = mockApi({
+      ...routes(),
+      [`GET /api/v1/workspaces/${WS}/saved-replies`]: [
+        200,
+        [
+          {
+            id: REPLY_ID,
+            title: 'Greeting',
+            body: overLimit,
+            sortOrder: 0,
+            archivedAt: null,
+            updatedAt: '2026-11-18T00:00:00Z',
+          },
+        ],
+      ],
+    });
+    renderWithQuery(<ConversationDetail workspaceId={WS} conversationId={CID} />);
+    const composer = await screen.findByLabelText(strings.conversations.detail.composer);
+    await screen.findByRole('option', { name: 'Greeting' });
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: strings.conversations.detail.savedReplies }),
+      REPLY_ID,
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.insertSavedReply }),
+    );
+    expect(composer).toHaveValue(overLimit);
+    expect(
+      screen.getByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: strings.conversations.detail.send })).toBeDisabled();
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(
+      false,
+    );
+    fireEvent.change(composer, { target: { value: 'Hello!' } });
+    expect(
+      screen.queryByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: strings.conversations.detail.send }),
+    ).not.toBeDisabled();
+  });
+
+  it('blocks a reply extended beyond the limit after inserting an AI suggestion', async () => {
+    const suggestionDraft = 'a'.repeat(AGENT_MESSAGE_MAX_LENGTH);
+    const overLimit = `${suggestionDraft}a`;
+    const artifact = {
+      id: '0193a111-2222-7333-8444-555555555560',
+      kind: 'suggested_reply',
+      state: 'ready',
+      sourceThroughMessageId: MESSAGE.id,
+      promptVersion: 'suggested-reply-v1',
+      traceId: '0193a111-2222-7333-8444-555555555561',
+      content: {
+        draft: suggestionDraft,
+        insufficientContext: false,
+        citations: [],
+      },
+      error: null,
+      createdAt: '2026-11-18T10:00:00Z',
+    };
+    const calls = mockApi({
+      ...routes({ ...DETAIL, suggestedRepliesEnabled: true }),
+      [`POST /api/v1/workspaces/${WS}/conversations/${CID}/typing`]: [
+        200,
+        { active: true, expiresAt: null },
+      ],
+      [`POST /api/v1/workspaces/${WS}/conversations/${CID}/agent-assist/suggested-reply`]: [
+        200,
+        artifact,
+      ],
+    });
+    renderWithQuery(<ConversationDetail workspaceId={WS} conversationId={CID} />);
+    await userEvent.click(
+      await screen.findByRole('button', { name: strings.conversations.detail.suggestReply }),
+    );
+    await screen.findByRole('button', { name: strings.conversations.detail.insertSuggestion });
+    await userEvent.click(
+      screen.getByRole('button', { name: strings.conversations.detail.insertSuggestion }),
+    );
+    const composer = await screen.findByLabelText(strings.conversations.detail.composer);
+    expect(composer).toHaveValue(suggestionDraft);
+    fireEvent.change(composer, { target: { value: overLimit } });
+    expect(composer).toHaveValue(overLimit);
+    expect(
+      screen.getByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: strings.conversations.detail.send })).toBeDisabled();
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(
+      false,
+    );
+    fireEvent.change(composer, { target: { value: 'Hello!' } });
+    expect(
+      screen.queryByText(
+        strings.conversations.detail.replyTooLong(
+          AGENT_MESSAGE_MAX_LENGTH + 1,
+          AGENT_MESSAGE_MAX_LENGTH,
+        ),
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: strings.conversations.detail.send }),
+    ).not.toBeDisabled();
   });
 });
